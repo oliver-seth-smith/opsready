@@ -94,7 +94,7 @@ jobs:
 
       - name: Derive OCI labels and exact release tag
         id: metadata
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           flavor: latest=false
