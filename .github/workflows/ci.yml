@@ -205,7 +205,7 @@ jobs:
           name: opsready-image-${{ github.sha }}
 
       - name: Create disposable cluster
-        uses: helm/kind-action@v1.12.0
+        uses: helm/kind-action@v1.14.0
         with:
           cluster_name: opsready-ci
           config: deploy/kind/cluster.yaml
