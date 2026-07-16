@@ -181,7 +181,7 @@ jobs:
           printf '%s\n' "${REGISTRY}/${IMAGE_NAME}@${DIGEST}" > artifacts/image-digest.txt
 
       - name: Store the promotion manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: opsready-image-digest
           path: artifacts/image-digest.txt

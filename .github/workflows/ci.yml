@@ -168,7 +168,7 @@ jobs:
           output-file: opsready.spdx.json
 
       - name: Store the SBOM
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: opsready-sbom-${{ github.sha }}
           path: opsready.spdx.json
@@ -179,7 +179,7 @@ jobs:
         run: docker save "opsready:ci-${GITHUB_SHA}" | gzip -9 > opsready-image.tar.gz
 
       - name: Store the verified image artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: opsready-image-${{ github.sha }}
           path: opsready-image.tar.gz
