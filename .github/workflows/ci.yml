@@ -1,0 +1,234 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Python ${{ matrix.python-version }} quality
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install validation dependency
+        run: python -m pip install -r requirements-dev.lock
+
+      - name: Run fast feedback suite
+        run: make lint test
+
+  configuration:
+    name: Configuration and policy validation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install validation dependency
+        run: python -m pip install -r requirements-dev.lock
+
+      - name: Run local policy checks
+        run: make validate
+
+      - name: Validate Compose model
+        run: docker compose config --quiet
+
+      - name: Lint the Dockerfile
+        run: docker run --rm --interactive hadolint/hadolint:v2.12.0-debian < Dockerfile
+
+      - name: Analyze shell scripts
+        run: >-
+          docker run --rm --volume "$PWD:/workspace:ro"
+          --workdir /workspace koalaman/shellcheck:v0.10.0
+          scripts/*.sh
+
+      - name: Validate GitHub Actions workflows
+        run: >-
+          docker run --rm --volume "$PWD:/repo:ro"
+          --workdir /repo rhysd/actionlint:1.7.7
+
+      - name: Scan the checkout for committed secrets
+        run: >-
+          docker run --rm --volume "$PWD:/workspace:ro"
+          zricethezav/gitleaks:v8.24.2 detect
+          --source=/workspace --no-git --redact --exit-code=1
+
+      - name: Validate Prometheus configuration and rules
+        run: >-
+          docker run --rm
+          --volume "$PWD/deploy/observability/prometheus:/etc/prometheus:ro"
+          --entrypoint promtool prom/prometheus:v3.13.1
+          check config /etc/prometheus/prometheus.yml
+
+      - name: Validate Alertmanager configuration
+        run: >-
+          docker run --rm
+          --volume "$PWD/deploy/observability/alertmanager:/etc/alertmanager:ro"
+          --entrypoint amtool prom/alertmanager:v0.32.1
+          check-config /etc/alertmanager/alertmanager.yml
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.33.2
+
+      - name: Render and schema-check Kubernetes overlays
+        run: |
+          for overlay in dev prod; do
+            kubectl kustomize "deploy/kubernetes/overlays/$overlay" |
+              docker run --rm --interactive ghcr.io/yannh/kubeconform:v0.6.7 \
+                -strict -summary -ignore-missing-schemas
+          done
+
+  container:
+    name: Container, SBOM, and vulnerability scan
+    runs-on: ubuntu-24.04
+    needs: quality
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the immutable test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: opsready:ci-${{ github.sha }}
+          build-args: VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test the hardened container
+        run: |
+          docker run --detach --name opsready-ci \
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --publish 8080:8080 "opsready:ci-${GITHUB_SHA}"
+          trap 'docker logs opsready-ci; docker rm --force opsready-ci' EXIT
+          ./scripts/wait-for-http.sh http://127.0.0.1:8080/health/ready 60 0.5
+          BASE_URL=http://127.0.0.1:8080 ./scripts/smoke-test.sh
+
+      - name: Scan the image for critical vulnerabilities
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          image-ref: opsready:ci-${{ github.sha }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Upload vulnerability report
+        if: >-
+          always() && hashFiles('trivy-results.sarif') != '' &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+
+      - name: Generate an SPDX software bill of materials
+        uses: anchore/sbom-action@v0.17.2
+        with:
+          image: opsready:ci-${{ github.sha }}
+          format: spdx-json
+          output-file: opsready.spdx.json
+
+      - name: Store the SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: opsready-sbom-${{ github.sha }}
+          path: opsready.spdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Export the verified image for deployment testing
+        run: docker save "opsready:ci-${GITHUB_SHA}" | gzip -9 > opsready-image.tar.gz
+
+      - name: Store the verified image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opsready-image-${{ github.sha }}
+          path: opsready-image.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  kubernetes:
+    name: Kubernetes deployment and recovery
+    runs-on: ubuntu-24.04
+    needs: [configuration, container]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.33.2
+
+      - name: Download the verified image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: opsready-image-${{ github.sha }}
+
+      - name: Create disposable cluster
+        uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: opsready-ci
+          config: deploy/kind/cluster.yaml
+          wait: 120s
+
+      - name: Load the exact verified image
+        run: |
+          gzip --decompress --stdout opsready-image.tar.gz | docker load
+          docker tag "opsready:ci-${GITHUB_SHA}" opsready:local
+          kind load docker-image opsready:local --name opsready-ci
+
+      - name: Deploy and verify
+        run: |
+          kubectl apply -k deploy/kubernetes/overlays/dev
+          kubectl -n opsready-dev rollout status deployment/opsready --timeout=120s
+          kubectl -n opsready-dev port-forward service/opsready 18080:8080 >port-forward.log 2>&1 &
+          ./scripts/wait-for-http.sh http://127.0.0.1:18080/health/ready 60 0.5
+          BASE_URL=http://127.0.0.1:18080 ./scripts/smoke-test.sh
+          KIND_CLUSTER=opsready-ci ./scripts/resilience-test.sh
+
+      - name: Collect cluster diagnostics
+        if: failure()
+        run: |
+          kubectl get all -A -o wide
+          kubectl -n opsready-dev describe deployment,pod,service
+          kubectl -n opsready-dev logs deployment/opsready --all-containers --tail=200

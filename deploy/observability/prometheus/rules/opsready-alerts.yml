@@ -1,0 +1,70 @@
+groups:
+  - name: opsready.availability
+    rules:
+      - alert: OpsReadyTargetDown
+        expr: up{job="opsready"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: opsready
+        annotations:
+          summary: OpsReady is unavailable
+          description: Prometheus has failed to scrape {{ $labels.instance }} for one minute.
+          runbook_url: http://localhost:8001/service-down.md
+
+      - alert: OpsReadyNotReady
+        expr: opsready_ready{job="opsready"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: opsready
+        annotations:
+          summary: OpsReady is alive but not ready
+          description: Instance {{ $labels.instance }} has reported not-ready for two minutes.
+          runbook_url: http://localhost:8001/not-ready.md
+
+  - name: opsready.request-symptoms
+    rules:
+      - alert: OpsReadyHighErrorRate
+        expr: |
+          (
+            sum by (instance) (rate(opsready_http_requests_total{job="opsready",route="/api/v1/work",status=~"5.."}[2m]))
+            /
+            clamp_min(sum by (instance) (rate(opsready_http_requests_total{job="opsready",route="/api/v1/work"}[2m])), 0.001)
+          ) > 0.05
+          and
+          sum by (instance) (rate(opsready_http_requests_total{job="opsready",route="/api/v1/work"}[2m])) > 0.1
+        for: 1m
+        labels:
+          severity: warning
+          service: opsready
+        annotations:
+          summary: OpsReady error rate exceeds 5%
+          description: Instance {{ $labels.instance }} has served more than 5% HTTP 5xx responses for one minute.
+          runbook_url: http://localhost:8001/high-error-rate.md
+
+      - alert: OpsReadyHighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, instance) (rate(opsready_http_request_duration_seconds_bucket{job="opsready",route="/api/v1/work",outcome="success"}[2m]))
+          ) > 0.25
+        for: 1m
+        labels:
+          severity: warning
+          service: opsready
+        annotations:
+          summary: OpsReady p95 latency exceeds 250 ms
+          description: The two-minute successful-request p95 for {{ $labels.instance }} has remained above 250 ms for one minute.
+          runbook_url: http://localhost:8001/high-latency.md
+
+      - alert: OpsReadyFailureInjectionEnabled
+        expr: opsready_failure_injection_enabled{job="opsready"} == 1
+        for: 1m
+        labels:
+          severity: warning
+          service: opsready
+        annotations:
+          summary: Failure injection is enabled
+          description: Instance {{ $labels.instance }} has failure injection enabled; this must never occur in production.
+          runbook_url: http://localhost:8001/failure-injection.md

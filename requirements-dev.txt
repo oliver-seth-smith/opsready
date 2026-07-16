@@ -1,0 +1,3 @@
+# Runtime dependencies are deliberately zero. This package is only needed for
+# repository-level YAML validation on a fresh developer machine.
+PyYAML==6.0.3

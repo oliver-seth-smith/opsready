@@ -1,0 +1,2 @@
+# Fully pinned developer dependency set. Runtime dependencies remain zero.
+PyYAML==6.0.3

@@ -1,0 +1,85 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: opsready-prod
+
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: Namespace
+      name: opsready
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: opsready-prod
+  - target:
+      kind: ConfigMap
+      name: opsready-config
+    patch: |-
+      - op: replace
+        path: /data/OPSREADY_ENVIRONMENT
+        value: prod
+      - op: replace
+        path: /data/OPSREADY_LOG_LEVEL
+        value: INFO
+      - op: replace
+        path: /data/OPSREADY_MAX_DELAY_MS
+        value: "0"
+      - op: replace
+        path: /data/OPSREADY_ENABLE_FAILURE_INJECTION
+        value: "false"
+  - target:
+      kind: Deployment
+      name: opsready
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: opsready
+      spec:
+        template:
+          spec:
+            affinity:
+              podAntiAffinity:
+                preferredDuringSchedulingIgnoredDuringExecution:
+                  - weight: 100
+                    podAffinityTerm:
+                      topologyKey: kubernetes.io/hostname
+                      labelSelector:
+                        matchLabels:
+                          app.kubernetes.io/name: opsready
+                          app.kubernetes.io/component: api
+            topologySpreadConstraints:
+              - maxSkew: 1
+                topologyKey: topology.kubernetes.io/zone
+                whenUnsatisfiable: DoNotSchedule
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: opsready
+                    app.kubernetes.io/component: api
+              - maxSkew: 1
+                topologyKey: kubernetes.io/hostname
+                whenUnsatisfiable: ScheduleAnyway
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: opsready
+                    app.kubernetes.io/component: api
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: opsready
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 10
+  - target:
+      kind: PodDisruptionBudget
+      name: opsready
+    patch: |-
+      - op: replace
+        path: /spec/minAvailable
+        value: 2

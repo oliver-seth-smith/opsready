@@ -1,0 +1,30 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: local-ui
+  group_by:
+    - alertname
+    - service
+    - environment
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - receiver: local-ui
+      matchers:
+        - severity="critical"
+      repeat_interval: 1h
+
+inhibit_rules:
+  - source_matchers:
+      - alertname="OpsReadyTargetDown"
+    target_matchers:
+      - service="opsready"
+    equal:
+      - instance
+
+# Alerts remain visible in the local Alertmanager UI. Real deployments should
+# replace this receiver with the team's paging and notification integrations.
+receivers:
+  - name: local-ui
