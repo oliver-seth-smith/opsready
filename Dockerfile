@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM python:3.13.14-slim-bookworm AS builder
+FROM python:3.14.7-slim-bookworm AS builder
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -17,7 +17,7 @@ RUN python -m pip install --upgrade pip==26.1.2 \
     && python -m pip install .
 
 
-FROM python:3.13.14-slim-bookworm AS runtime
+FROM python:3.14.7-slim-bookworm AS runtime
 
 ARG APP_UID=10001
 ARG APP_GID=10001
